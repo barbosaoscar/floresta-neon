@@ -44,6 +44,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 <script>
 {
 const T = THREE;
+const SKY_YAW = 0.8;   // gira o céu (radianos) para posicionar o núcleo da galáxia
 
 // ---------- Renderer / cena ----------
 const cv = document.getElementById('c');
@@ -100,21 +101,6 @@ function H(x, z) {
 }
 
 // ---------- Texturas ----------
-function regolith() {
-  const s = 512, c = document.createElement('canvas'); c.width = c.height = s;
-  const g = c.getContext('2d'), im = g.createImageData(s, s), d = im.data;
-  for (let i = 0; i < s * s; i++) { const v = 112 + Math.random() * 46; d[i * 4] = v; d[i * 4 + 1] = v; d[i * 4 + 2] = v * 1.02; d[i * 4 + 3] = 255; }
-  g.putImageData(im, 0, 0);
-  for (let i = 0; i < 260; i++) {
-    const x = Math.random() * s, y = Math.random() * s, r = 2 + Math.random() ** 3 * 22, dark = Math.random() < .5;
-    for (const ox of [-s, 0, s]) for (const oy of [-s, 0, s]) {
-      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
-      gr.addColorStop(0, dark ? 'rgba(40,40,46,.35)' : 'rgba(230,230,235,.18)'); gr.addColorStop(.7, dark ? 'rgba(40,40,46,.12)' : 'rgba(230,230,235,.06)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
-    }
-  }
-  const t = new T.CanvasTexture(c); t.wrapS = t.wrapT = T.RepeatWrapping; t.anisotropy = 4; return t;
-}
 function glowTex(inner, outer) {
   const s = 128, c = document.createElement('canvas'); c.width = c.height = s;
   const g = c.getContext('2d'), gr = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
@@ -122,109 +108,47 @@ function glowTex(inner, outer) {
   g.fillStyle = gr; g.fillRect(0, 0, s, s); return new T.CanvasTexture(c);
 }
 
-// Via Láctea: faixa em um grande círculo, núcleo quente e faixas de poeira escura
-const INC = 1.05, CORE = 2.93;
-const bandLat = lon => Math.atan(Math.tan(INC) * Math.sin(lon));
-function milkyWay() {
-  const W = 2048, Hh = 1024, c = document.createElement('canvas'); c.width = W; c.height = Hh;
-  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, W, Hh);
-  const blob = (lon, lat, r, col) => {
-    const x = lon / (Math.PI * 2) * W, y = (.5 - lat / Math.PI) * Hh;
-    for (const ox of [-W, 0, W]) {
-      if (x + ox < -r || x + ox > W + r) continue;
-      const gr = g.createRadialGradient(x + ox, y, 0, x + ox, y, r);
-      gr.addColorStop(0, col); gr.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = gr; g.fillRect(x + ox - r, y - r, r * 2, r * 2);
-    }
-  };
-  const gauss = () => { let u = 0; for (let i = 0; i < 4; i++) u += Math.random(); return (u - 2) / 1.15; };
-  for (let i = 0; i < 7000; i++) {
-    const lon = Math.random() * Math.PI * 2;
-    let da = Math.abs(lon - CORE); da = Math.min(da, Math.PI * 2 - da);
-    const core = Math.exp(-((da / .55) ** 2));
-    const lat = bandLat(lon) + gauss() * (.07 + .09 * core);
-    const a = (.045 + .09 * core) * (.6 + Math.random() * .8);
-    const col = Math.random() < core * .8 ? `rgba(255,222,190,${a})` : `rgba(175,192,255,${a * .8})`;
-    blob(lon, lat, 6 + Math.random() * 26 + core * 14, col);
-  }
-  for (let i = 0; i < 1400; i++) {                 // poeira escura
-    const lon = Math.random() * Math.PI * 2;
-    blob(lon, bandLat(lon) + gauss() * .035, 4 + Math.random() * 16, `rgba(0,0,0,${.18 + Math.random() * .2})`);
-  }
-  for (let i = 0; i < 26000; i++) {                // estrelinhas de fundo
-    const lon = Math.random() * Math.PI * 2;
-    const lat = Math.random() < .5 ? bandLat(lon) + gauss() * .14 : Math.asin(Math.random() * 2 - 1);
-    const x = lon / (Math.PI * 2) * W, y = (.5 - lat / Math.PI) * Hh;
-    g.fillStyle = `rgba(230,236,255,${.15 + Math.random() * .5})`; g.fillRect(x, y, 1, 1);
-  }
-  return new T.CanvasTexture(c);
-}
-
-// Terra cheia (da noite lunar a Terra aparece toda iluminada)
-function earthTex() {
-  const W = 512, Hh = 256, c = document.createElement('canvas'); c.width = W; c.height = Hh;
-  const g = c.getContext('2d'), im = g.createImageData(W, Hh), d = im.data;
-  for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
-    const th = x / W * Math.PI * 2, ph = (.5 - y / Hh) * Math.PI;
-    const px = Math.cos(ph) * Math.cos(th), py = Math.sin(ph), pz = Math.cos(ph) * Math.sin(th);
-    const land = fbm(px * 2.2 + py * 1.3 + 5, pz * 2.2 - py * .7 + 5, 301, 5);
-    const dry = fbm(px * 3 + 9, pz * 3 + py, 311, 3);
-    const cl = fbm(px * 4 + py * 2 + 1, pz * 4 - py * 3 + 1, 321, 5);
-    let r = 18, gg = 52, b = 128;
-    if (land > .53) { if (dry > .52) { r = 158; gg = 132; b = 92; } else { r = 74; gg = 104; b = 58; } }
-    if (Math.abs(ph) > 1.15) { r = 235; gg = 240; b = 248; }
-    const k = Math.max(0, (cl - .5) * 3.2); const m = Math.min(.85, k);
-    r += (245 - r) * m; gg += (248 - gg) * m; b += (255 - b) * m;
-    const i = (y * W + x) * 4; d[i] = r; d[i + 1] = gg; d[i + 2] = b; d[i + 3] = 255;
-  }
-  g.putImageData(im, 0, 0); return new T.CanvasTexture(c);
-}
-
-// ---------- Céu ----------
+// ---------- Céu real: panorama fotográfico da Via Láctea (cubemap) ----------
+const texL = new T.TextureLoader();
 const sky = new T.Group(); rig.add(sky);
-const galaxy = new T.Group(); galaxy.rotation.y = Math.PI / 2; sky.add(galaxy);   // núcleo da Via Láctea nascendo à frente
-const dome = new T.Mesh(new T.SphereGeometry(1000, 48, 24), new T.MeshBasicMaterial({ map: milkyWay(), side: T.BackSide, fog: false, depthWrite: false }));
-dome.rotation.set(.35, 0, .2); dome.renderOrder = -2; galaxy.add(dome);
+const skyCube = new T.CubeTextureLoader().setPath('tex/').load(['sky_px.jpg', 'sky_nx.jpg', 'sky_py.jpg', 'sky_ny.jpg', 'sky_pz.jpg', 'sky_nz.jpg']);
+const skyRot = new T.Matrix3().setFromMatrix4(new T.Matrix4().makeRotationX(65 * Math.PI / 180).premultiply(new T.Matrix4().makeRotationY(SKY_YAW)));
+const skyBox = new T.Mesh(new T.BoxGeometry(1000, 1000, 1000), new T.ShaderMaterial({
+  uniforms: { tCube: { value: skyCube }, rot: { value: skyRot }, gain: { value: 1.0 } },
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'uniform samplerCube tCube; uniform mat3 rot; uniform float gain; varying vec3 vDir; void main(){ gl_FragColor = vec4(textureCube(tCube, rot * normalize(vDir)).rgb * gain, 1.0); }',
+  side: T.BackSide, depthWrite: false, fog: false
+}));
+skyBox.renderOrder = -2; skyBox.frustumCulled = false; sky.add(skyBox);
 
-{ // estrelas nítidas (pontos)
-  const mk = (n, size, bright) => {
-    const P = [], C = [];
-    for (let i = 0; i < n; i++) {
-      const lon = Math.random() * Math.PI * 2;
-      const lat = Math.random() < .45 ? bandLat(lon) + (Math.random() - .5) * .35 : Math.asin(Math.random() * 2 - 1);
-      const v = new T.Vector3(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon)).multiplyScalar(980);
-      P.push(v.x, v.y, v.z);
-      const t = Math.random(), k = bright ? 1 : .5 + Math.random() * .5;
-      const col = t < .15 ? [1, .82, .65] : t < .4 ? [.75, .85, 1] : [1, 1, 1];
-      C.push(col[0] * k, col[1] * k, col[2] * k);
-    }
-    const g = new T.BufferGeometry();
-    g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setAttribute('color', new T.Float32BufferAttribute(C, 3));
-    const p = new T.Points(g, new T.PointsMaterial({ size, sizeAttenuation: false, vertexColors: true, fog: false, depthWrite: false, transparent: true }));
-    p.rotation.copy(dome.rotation); p.renderOrder = -1; galaxy.add(p);
-  };
-  mk(5000, 1.4, false); mk(350, 2.6, true);
-}
-
+// ---------- Terra real (fotos de satélite), cheia vista da noite lunar ----------
 const earthDir = new T.Vector3(-.38, .3, -.88).normalize();     // à frente, à esquerda, ~17° de altura
-const earth = new T.Mesh(new T.SphereGeometry(17, 48, 24), new T.MeshBasicMaterial({ map: earthTex(), fog: false }));
+const earth = new T.Mesh(new T.SphereGeometry(17, 64, 32), new T.MeshBasicMaterial({ map: texL.load('tex/earth_day.jpg'), fog: false }));
 earth.position.copy(earthDir).multiplyScalar(900); earth.rotation.z = .41; sky.add(earth);
-const atm = new T.Sprite(new T.SpriteMaterial({ map: glowTex('rgba(120,170,255,.55)', 'rgba(80,140,255,.22)'), fog: false, depthWrite: false, transparent: true, blending: T.AdditiveBlending }));
-atm.position.copy(earth.position); atm.scale.set(56, 56, 1); sky.add(atm);
+const clouds = new T.Mesh(new T.SphereGeometry(17.2, 64, 32), new T.MeshBasicMaterial({ color: 0xffffff, alphaMap: texL.load('tex/earth_clouds.jpg'), transparent: true, depthWrite: false, fog: false }));
+earth.add(clouds);
+const atm = new T.Sprite(new T.SpriteMaterial({ map: glowTex('rgba(120,170,255,.45)', 'rgba(80,140,255,.18)'), fog: false, depthWrite: false, transparent: true, blending: T.AdditiveBlending }));
+atm.position.copy(earth.position); atm.scale.set(52, 52, 1); sky.add(atm);
 
 // Luz: só o brilho da Terra (earthshine), azulado e baixo — sombras longas nas crateras
-const sun = new T.DirectionalLight(0xb9c6ff, 1.05); sun.position.copy(earthDir).multiplyScalar(100); S.add(sun);
+const sun = new T.DirectionalLight(0xb9c6ff, 1.15); sun.position.copy(earthDir).multiplyScalar(100); S.add(sun); S.add(sun.target);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -35, right: 35, top: 35, bottom: -35, near: 1, far: 260 });
+sun.shadow.bias = -.0006; sun.shadow.normalBias = .04;
+R.shadowMap.enabled = true; R.shadowMap.type = T.PCFSoftShadowMap;
 S.add(new T.AmbientLight(0x18203a, .55));
 
 // ---------- Terreno em trechos (cada trecho novo é gerado de novo, nunca repete) ----------
 const SX = 120, SZ = 75, CH = 150, NC = 3;
 const XS = []; for (let i = 0; i <= SX; i++) { const u = i / SX * 2 - 1; XS.push(u * (30 + 370 * u * u)); }  // denso perto de você, largo no horizonte
-const groundMat = new T.MeshStandardMaterial({ map: regolith(), vertexColors: true, roughness: 1, metalness: 0 });
-const rockGeo = new T.IcosahedronGeometry(1, 1);
+const tw = t => { t.wrapS = t.wrapT = T.RepeatWrapping; t.anisotropy = 8; return t; };
+const regMap = tw(texL.load('tex/regolith.jpg')), regN = tw(texL.load('tex/regolith_n.jpg'));
+const groundMat = new T.MeshStandardMaterial({ map: regMap, normalMap: regN, normalScale: new T.Vector2(1.3, 1.3), vertexColors: true, roughness: 1, metalness: 0 });
+const rockGeo = new T.IcosahedronGeometry(1, 2);
 { const p = rockGeo.attributes.position;
   for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = .72 + .55 * vnoise(x * 2 + 5, z * 2 + y * 3, 91); p.setXYZ(i, x * k, y * k * .62, z * k); }
   rockGeo.computeVertexNormals(); }
-const rockMat = new T.MeshStandardMaterial({ color: 0x8c8f97, roughness: 1, metalness: 0, flatShading: true });
+const rockMat = new T.MeshStandardMaterial({ color: 0x9a9ca3, map: regMap, normalMap: regN, normalScale: new T.Vector2(2, 2), roughness: 1, metalness: 0, flatShading: true });
 const NR = 240, mtx = new T.Matrix4(), qq = new T.Quaternion(), ee = new T.Euler();
 
 function makeChunk() {
@@ -238,8 +162,8 @@ function makeChunk() {
     idx.push(a, b, c, b, d, c);
   }
   g.setIndex(idx);
-  const mesh = new T.Mesh(g, groundMat); mesh.frustumCulled = false; S.add(mesh);
-  const rocks = new T.InstancedMesh(rockGeo, rockMat, NR); rocks.frustumCulled = false; S.add(rocks);
+  const mesh = new T.Mesh(g, groundMat); mesh.frustumCulled = false; mesh.receiveShadow = true; S.add(mesh);
+  const rocks = new T.InstancedMesh(rockGeo, rockMat, NR); rocks.frustumCulled = false; rocks.castShadow = rocks.receiveShadow = true; S.add(rocks);
   return { k: -1, mesh, rocks };
 }
 function build(ch, k) {
@@ -375,6 +299,7 @@ R.setAnimationLoop(() => {
   rig.position.z -= v * dt; dist += v * dt;
   groundY += (H(0, rig.position.z) - groundY) * Math.min(1, dt * 4);   // acompanha o relevo suavemente
   rig.position.y = groundY;
+  sun.target.position.copy(rig.position); sun.position.copy(rig.position).addScaledVector(earthDir, 120);
 
   for (const c of chunks) if (-(c.k + 1) * CH > rig.position.z + 20) build(c, c.k + NC);
 
@@ -400,7 +325,7 @@ R.setAnimationLoop(() => {
   }
   dG.attributes.position.needsUpdate = true;
 
-  earth.rotation.y += dt * .01;
+  earth.rotation.y += dt * .01; clouds.rotation.y += dt * .004;
 
   hudT += dt;
   if (hudT > .25) {
