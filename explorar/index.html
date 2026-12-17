@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Lunar Explorer VR</title>
+<style>
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#02030a;color:#fff;font-family:system-ui,Arial}
+  #hud{position:fixed;left:16px;top:14px;z-index:5;max-width:min(460px,calc(100vw - 32px));padding:12px 15px;border:1px solid #ffffff30;border-radius:12px;background:#07101dbb;backdrop-filter:blur(8px);font-size:13px;line-height:1.45}
+  #hud strong{font-size:16px;letter-spacing:.04em}
+  #hud .muted{color:#b9c8dc}
+  #start{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;border:0;border-radius:999px;padding:15px 24px;background:#dce9ff;color:#07101d;font-size:16px;font-weight:700;cursor:pointer}
+  #hint{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:5;padding:9px 13px;background:#07101dbb;border:1px solid #ffffff30;border-radius:10px;color:#d7e2f2;font-size:12px;text-align:center;white-space:nowrap}
+  #vr-button{position:fixed;right:16px;bottom:16px;z-index:10}
+  canvas{display:block}
+</style>
+</head>
+<body>
+<div id="hud"><strong>LUNAR EXPLORER</strong><br><span class="muted">Protótipo VR • Meta Quest 3</span><br>Use o analógico esquerdo para caminhar. Olhe para cima para encontrar a Via Láctea e a Terra.</div>
+<div id="hint">Desktop: WASD / setas para caminhar • Mouse para olhar</div>
+<button id="start">Entrar no cenário</button>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x02030a);
+scene.fog = new THREE.FogExp2(0x090d18, 0.00135);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 1400);
+camera.position.set(0,1.72,8);
+const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
+
+const renderer = new THREE.WebGLRenderer({antialias:true, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled = true;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+document.body.appendChild(renderer.domElement);
+
+const hemi = new THREE.HemisphereLight(0x9fb9e8,0x211b18,0.72); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffe5bd,2.1); sun.position.set(-80,100,45); scene.add(sun);
+const fill = new THREE.DirectionalLight(0x6b83bd,0.22); fill.position.set(50,15,-70); scene.add(fill);
+
+// Deterministic terrain with broad undulations and impact craters.
+function hash(x,z){let n=Math.sin(x*127.1+z*311.7)*43758.5453;return n-Math.floor(n)}
+function terrainHeight(x,z){
+ let h=0.38*Math.sin(x*.055)*Math.cos(z*.047)+0.22*Math.sin((x+z)*.12);
+ h+=0.10*Math.sin(x*.31+z*.17)*Math.cos(z*.27);
+ const craters=[[-17,-13,8,1.4],[15,-22,12,1.8],[28,8,7,1.1],[-30,20,11,1.5],[2,31,6,.9],[-5,-38,9,1.2],[42,-35,14,1.9]];
+ for(const [cx,cz,r,d] of craters){const dist=Math.hypot(x-cx,z-cz);const bowl=Math.max(0,1-(dist/r)**2);h-=d*bowl;h+=0.28*Math.exp(-Math.pow((dist-r)/1.25,2));}
+ return h;
+}
+const size=260, seg=210, positions=[], colors=[], indices=[];
+for(let iz=0;iz<=seg;iz++){
+ const z=(iz/seg-.5)*size;
+ for(let ix=0;ix<=seg;ix++){
+  const x=(ix/seg-.5)*size, y=terrainHeight(x,z);
+  positions.push(x,y,z);
+  const n=hash(Math.floor(x*1.7),Math.floor(z*1.7));
+  const shade=0.22+n*.12+Math.max(0,y)*.015;
+  colors.push(shade*.92,shade*.94,shade);
+ }
+}
+for(let iz=0;iz<seg;iz++)for(let ix=0;ix<seg;ix++){
+ const a=iz*(seg+1)+ix,b=a+1,c=a+seg+1,d=c+1;
+ indices.push(a,c,b,b,c,d);
+}
+const terrainGeo=new THREE.BufferGeometry();
+terrainGeo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+terrainGeo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+terrainGeo.setIndex(indices); terrainGeo.computeVertexNormals();
+const ground=new THREE.Mesh(terrainGeo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,metalness:0}));
+ground.position.y=-0.18; scene.add(ground);
+
+// Small scattered lunar boulders, instanced to keep draw calls low.
+const rockGeo=new THREE.DodecahedronGeometry(1,0);
+const rockMat=new THREE.MeshStandardMaterial({color:0x777875,roughness:1,flatShading:true});
+const rocks=new THREE.InstancedMesh(rockGeo,rockMat,480);
+const dummy=new THREE.Object3D();
+for(let i=0;i<480;i++){
+ const x=(hash(i,4)-.5)*220,z=(hash(i,9)-.5)*220;
+ const s=.18+hash(i,13)*1.25;
+ dummy.position.set(x,terrainHeight(x,z)-.18+s*.38,z);
+ dummy.scale.set(s*(.8+hash(i,3)),s*.55,s*(.7+hash(i,8)));
+ dummy.rotation.set(hash(i,2)*2,hash(i,5)*6,hash(i,7)*2);
+ dummy.updateMatrix(); rocks.setMatrixAt(i,dummy.matrix);
+}
+scene.add(rocks);
+
+// Star field: dense points distributed over a celestial sphere.
+const starCount=6200, starPos=new Float32Array(starCount*3), starCol=new Float32Array(starCount*3);
+for(let i=0;i<starCount;i++){
+ const u=hash(i,21),v=hash(i,22),theta=2*Math.PI*u,phi=Math.acos(2*v-1),r=650;
+ starPos[i*3]=r*Math.sin(phi)*Math.cos(theta);
+ starPos[i*3+1]=r*Math.cos(phi);
+ starPos[i*3+2]=r*Math.sin(phi)*Math.sin(theta);
+ const b=.55+hash(i,23)*.45;
+ starCol[i*3]=b*.78;starCol[i*3+1]=b*.86;starCol[i*3+2]=b;
+}
+const starGeo=new THREE.BufferGeometry();starGeo.setAttribute('position',new THREE.BufferAttribute(starPos,3));starGeo.setAttribute('color',new THREE.BufferAttribute(starCol,3));
+const stars=new THREE.Points(starGeo,new THREE.PointsMaterial({size:1.15,vertexColors:true,sizeAttenuation:false,transparent:true,opacity:.95}));
+scene.add(stars);
+
+// Milky Way: a softly luminous curved galactic band made from layered particles.
+const mwCount=10500,mwPos=new Float32Array(mwCount*3),mwCol=new Float32Array(mwCount*3);
+for(let i=0;i<mwCount;i++){
+ const t=(hash(i,31)-.5)*Math.PI*1.55;
+ const spread=(hash(i,32)-.5)*.30;
+ const radius=620+hash(i,33)*12;
+ const y=Math.sin(t)*.36+spread;
+ const x=Math.cos(t)*Math.cos(spread);
+ const z=Math.sin(t)*Math.cos(spread);
+ mwPos[i*3]=radius*x;mwPos[i*3+1]=radius*y;mwPos[i*3+2]=radius*z;
+ const cloud=.35+hash(i,34)*.65;
+ mwCol[i*3]=.48*cloud;mwCol[i*3+1]=.55*cloud;mwCol[i*3+2]=.82*cloud;
+}
+const mwGeo=new THREE.BufferGeometry();mwGeo.setAttribute('position',new THREE.BufferAttribute(mwPos,3));mwGeo.setAttribute('color',new THREE.BufferAttribute(mwCol,3));
+const milky=new THREE.Points(mwGeo,new THREE.PointsMaterial({size:2.0,vertexColors:true,transparent:true,opacity:.48,sizeAttenuation:false,blending:THREE.AdditiveBlending,depthWrite:false}));
+scene.add(milky);
+
+// Earth: procedural blue sphere with simple continent silhouettes on a canvas.
+function makeEarthTexture(){
+ const c=document.createElement('canvas');c.width=1024;c.height=512;const ctx=c.getContext('2d');
+ ctx.fillStyle='#174b91';ctx.fillRect(0,0,1024,512);
+ ctx.fillStyle='#4c9b70';
+ const blobs=[[210,170,100,45],[300,260,70,105],[500,150,130,65],[620,300,85,110],[790,180,115,60],[890,320,55,80],[100,350,50,35]];
+ for(const [x,y,rx,ry] of blobs){ctx.beginPath();ctx.ellipse(x,y,rx,ry,-.25,0,Math.PI*2);ctx.fill();}
+ ctx.fillStyle='rgba(255,255,255,.24)';
+ for(let i=0;i<80;i++){ctx.beginPath();ctx.ellipse(hash(i,51)*1024,hash(i,52)*512,12+hash(i,53)*50,3+hash(i,54)*12,hash(i,55),0,Math.PI*2);ctx.fill();}
+ const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace;return tex;
+}
+const earth=new THREE.Mesh(new THREE.SphereGeometry(10,48,32),new THREE.MeshStandardMaterial({map:makeEarthTexture(),roughness:1,metalness:0}));
+earth.position.set(48,35,-235);scene.add(earth);
+const atmosphere=new THREE.Mesh(new THREE.SphereGeometry(10.35,48,32),new THREE.MeshBasicMaterial({color:0x4c9dff,transparent:true,opacity:.12,side:THREE.BackSide}));
+earth.add(atmosphere);
+
+// A few distant mountain silhouettes at the horizon.
+const ridgeMat=new THREE.MeshStandardMaterial({color:0x343638,roughness:1});
+for(let i=0;i<18;i++){
+ const x=(i-9)*17,z=-105-(hash(i,61)*18),h=8+hash(i,62)*18;
+ const m=new THREE.Mesh(new THREE.ConeGeometry(10+hash(i,63)*8,h,5),ridgeMat);
+ m.position.set(x,terrainHeight(x,z)+h*.45,z);m.rotation.y=hash(i,64)*Math.PI;scene.add(m);
+}
+
+// Add VR button and desktop controls.
+const vrButton=VRButton.createButton(renderer);
+vrButton.id='vr-button';document.body.appendChild(vrButton);
+const start=document.getElementById('start');
+start.addEventListener('click',()=>{start.style.display='none';});
+const keys={};
+addEventListener('keydown',e=>keys[e.code]=true);addEventListener('keyup',e=>keys[e.code]=false);
+let yaw=0,pitch=0,drag=false,lastX=0,lastY=0;
+renderer.domElement.addEventListener('pointerdown',e=>{drag=true;lastX=e.clientX;lastY=e.clientY;});
+addEventListener('pointerup',()=>drag=false);
+addEventListener('pointermove',e=>{if(drag&&!renderer.xr.isPresenting){yaw-=(e.clientX-lastX)*.003;pitch=Math.max(-1.2,Math.min(1.2,pitch-(e.clientY-lastY)*.003));lastX=e.clientX;lastY=e.clientY;camera.rotation.set(pitch,yaw,0,'YXZ');}});
+function getAxes(){
+ const session=renderer.xr.getSession();if(!session)return null;
+ for(const source of session.inputSources){if(source.gamepad){const a=source.gamepad.axes;if(a.length>=4)return {x:a[2]||0,y:a[3]||0};if(a.length>=2)return{x:a[0]||0,y:a[1]||0};}}
+ return null;
+}
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+ const dt=Math.min(clock.getDelta(),.04);
+ let x=0,z=0;
+ if(renderer.xr.isPresenting){const a=getAxes();if(a){x=a.x;z=a.y;}}
+ else {if(keys.KeyW||keys.ArrowUp)z-=1;if(keys.KeyS||keys.ArrowDown)z+=1;if(keys.KeyA||keys.ArrowLeft)x-=1;if(keys.KeyD||keys.ArrowRight)x+=1;}
+ const len=Math.hypot(x,z);if(len>.12){x/=Math.max(1,len);z/=Math.max(1,len);const speed=renderer.xr.isPresenting?3.0:8.0;
+  const forward=new THREE.Vector3(0,0,-1).applyQuaternion(rig.quaternion);forward.y=0;forward.normalize();
+  const right=new THREE.Vector3(1,0,0).applyQuaternion(rig.quaternion);right.y=0;right.normalize();
+  rig.position.addScaledVector(forward,-z*speed*dt);rig.position.addScaledVector(right,x*speed*dt);
+  const gx=rig.position.x,gz=rig.position.z;rig.position.y=terrainHeight(gx,gz)+1.55-.18;
+ }
+ renderer.render(scene,camera);
+});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+</script>
+</body>
+</html>
