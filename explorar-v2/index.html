@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Lunar Explorer VR — Realistic Prototype</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#02030a;color:#fff;font-family:Inter,system-ui,Arial}
+canvas{display:block}
+#panel{position:fixed;z-index:4;left:16px;top:16px;max-width:min(390px,calc(100vw - 32px));padding:13px 15px;border:1px solid #c8d8ef35;border-radius:14px;background:linear-gradient(135deg,#0a1220dc,#111827b8);backdrop-filter:blur(12px);box-shadow:0 10px 40px #0008;pointer-events:none}
+#panel b{font-size:15px;letter-spacing:.13em}#panel small{display:block;color:#c3d0e2;margin-top:5px;line-height:1.5}
+#tip{position:fixed;z-index:4;bottom:16px;left:50%;transform:translateX(-50%);padding:9px 13px;border-radius:10px;border:1px solid #c8d8ef35;background:#080e19cc;color:#dce6f5;font-size:12px;text-align:center;white-space:nowrap;pointer-events:none}
+#intro{position:fixed;inset:0;z-index:8;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 40%,#1c2a42cc,#02040bf2 70%)}
+#intro section{width:min(480px,calc(100vw - 36px));padding:26px;border:1px solid #ffffff28;border-radius:20px;background:#080e19e8;box-shadow:0 20px 80px #000a}
+#intro h1{margin:0 0 8px;font-size:25px;letter-spacing:.08em}#intro p{color:#c6d2e2;line-height:1.55;font-size:14px}
+#enter{border:0;border-radius:999px;padding:13px 21px;background:#e5edf9;color:#07101d;font-weight:800;font-size:14px;cursor:pointer}
+#vr-button{position:fixed!important;right:16px!important;bottom:16px!important;z-index:10!important}
+</style>
+</head>
+<body>
+<div id="panel"><b>LUNAR EXPLORER <span style="color:#91b9ed">02</span></b><small>Protótipo de exploração lunar em realidade virtual<br>Olhe ao redor. Caminhe devagar e observe a paisagem.</small></div>
+<div id="tip">Desktop: WASD + mouse • Meta Quest: analógico esquerdo para caminhar</div>
+<div id="intro"><section><h1>LUNAR EXPLORER</h1><p>Uma primeira expedição pela superfície lunar. O terreno é tridimensional e o céu foi construído para criar uma vista espacial ampla. No Quest 3, use o botão <b>Enter VR</b> para entrar no ambiente.</p><button id="enter">Explorar a Lua</button></section></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x03050b);
+const camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.08,1800);
+camera.position.set(0,1.68,9);
+const player=new THREE.Group();player.add(camera);scene.add(player);
+
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.35));
+renderer.setSize(innerWidth,innerHeight);renderer.xr.enabled=true;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.22;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0x9bb8e8,0x28221d,.62));
+const sun=new THREE.DirectionalLight(0xffe6c6,2.7);sun.position.set(-90,125,45);scene.add(sun);
+const bounce=new THREE.DirectionalLight(0x718bbd,.19);bounce.position.set(70,15,-90);scene.add(bounce);
+
+// Seeded noise helpers
+function rnd(n){const x=Math.sin(n*127.1+311.7)*43758.5453123;return x-Math.floor(x)}
+function hash2(x,y){return rnd(x*374761+y*668265)}
+function smoothNoise(x,y){const ix=Math.floor(x),iy=Math.floor(y),fx=x-ix,fy=y-iy;const ux=fx*fx*(3-2*fx),uy=fy*fy*(3-2*fy);return THREE.MathUtils.lerp(THREE.MathUtils.lerp(hash2(ix,iy),hash2(ix+1,iy),ux),THREE.MathUtils.lerp(hash2(ix,iy+1),hash2(ix+1,iy+1),ux),uy)}
+function fbm(x,y){let v=0,a=.5,f=1;for(let i=0;i<5;i++){v+=smoothNoise(x*f,y*f)*a;f*=2.03;a*=.5}return v}
+const craters=[[-19,-14,9,1.9],[17,-24,13,2.4],[31,9,8,1.4],[-34,23,12,2.1],[1,34,7,1.25],[-7,-42,10,1.7],[48,-39,15,2.6],[-53,-35,8,1.4],[58,36,10,1.8]];
+function heightAt(x,z){
+ let h=(fbm(x*.055,z*.055)-.5)*2.5+(fbm(x*.19,z*.19)-.5)*.42;
+ h+=.18*Math.sin(x*.075+z*.035);
+ for(const [cx,cz,r,d] of craters){const q=Math.hypot(x-cx,z-cz)/r;h-=d*Math.max(0,1-q*q);h+=.36*Math.exp(-Math.pow((q-1)/.095,2));}
+ return h;
+}
+
+// Procedural regolith texture: multi-scale mottling, fine grain and tiny impact marks.
+function makeRegolith(){
+ const c=document.createElement('canvas');c.width=1024;c.height=1024;const g=c.getContext('2d');
+ const im=g.createImageData(c.width,c.height);
+ for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++){
+  const n=fbm(x*.012,y*.012),m=fbm(x*.065+8,y*.065+2),grain=rnd(x*1024+y)*.22;
+  const v=95+n*52+m*22+grain*28;const i=(y*c.width+x)*4;
+  im.data[i]=v*1.01;im.data[i+1]=v*.99;im.data[i+2]=v*.94;im.data[i+3]=255;
+ }
+ g.putImageData(im,0,0);
+ for(let i=0;i<8500;i++){const x=rnd(i+300)*1024,y=rnd(i+900)*1024,r=.3+rnd(i+1200)*2.4;g.fillStyle=`rgba(20,20,20,${.05+rnd(i+1500)*.14})`;g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill();}
+ const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace;tex.wrapS=tex.wrapT=THREE.RepeatWrapping;tex.repeat.set(8,8);tex.anisotropy=4;return tex;
+}
+const regolith=makeRegolith();
+const terrainSize=300,segments=300,verts=[],uvs=[],idx=[];
+for(let iz=0;iz<=segments;iz++){const z=(iz/segments-.5)*terrainSize;for(let ix=0;ix<=segments;ix++){const x=(ix/segments-.5)*terrainSize;verts.push(x,heightAt(x,z),z);uvs.push(ix/segments*8,iz/segments*8);}}
+for(let iz=0;iz<segments;iz++)for(let ix=0;ix<segments;ix++){const a=iz*(segments+1)+ix,b=a+1,c=a+segments+1,d=c+1;idx.push(a,c,b,b,c,d);}
+const tg=new THREE.BufferGeometry();tg.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));tg.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));tg.setIndex(idx);tg.computeVertexNormals();
+const terrain=new THREE.Mesh(tg,new THREE.MeshStandardMaterial({map:regolith,color:0xc2c0b9,roughness:1,metalness:0}));scene.add(terrain);
+
+// Real 3D impact craters: dark inner bowls and raised rims.
+for(const [cx,cz,r] of craters){
+ const bowl=new THREE.Mesh(new THREE.CircleGeometry(r*.93,64),new THREE.MeshStandardMaterial({color:0x454441,roughness:1,side:THREE.DoubleSide}));
+ bowl.rotation.x=-Math.PI/2;bowl.position.set(cx,heightAt(cx,cz)+.035,cz);bowl.scale.set(1,.64,1);scene.add(bowl);
+ const rim=new THREE.Mesh(new THREE.TorusGeometry(r*.94,.34,8,72),new THREE.MeshStandardMaterial({color:0x8d8a82,roughness:1}));
+ rim.rotation.x=Math.PI/2;rim.position.set(cx,heightAt(cx,cz)+.13,cz);rim.scale.set(1,.72,1);scene.add(rim);
+}
+
+// Instanced angular boulders, with size distribution and surface variation.
+const rockGeo=new THREE.IcosahedronGeometry(1,1);
+const rockMat=new THREE.MeshStandardMaterial({color:0x85827a,roughness:1,flatShading:true});
+const rocks=new THREE.InstancedMesh(rockGeo,rockMat,780),dummy=new THREE.Object3D();
+for(let i=0;i<780;i++){
+ const x=(rnd(i+4)-.5)*250,z=(rnd(i+19)-.5)*250,s=.16+Math.pow(rnd(i+31),3)*3.3;
+ dummy.position.set(x,heightAt(x,z)+s*.24,z);
+ dummy.scale.set(s*(.75+rnd(i+41)*.8),s*(.45+rnd(i+51)*.5),s*(.7+rnd(i+61)*.8));
+ dummy.rotation.set(rnd(i+71)*2,rnd(i+81)*6,rnd(i+91)*2);
+ dummy.updateMatrix();rocks.setMatrixAt(i,dummy.matrix);
+}
+scene.add(rocks);
+
+// Distant jagged ridgeline.
+const ridgeMat=new THREE.MeshStandardMaterial({color:0x343638,roughness:1});
+for(let i=0;i<35;i++){const x=(i-17)*10.5,z=-112-rnd(i+101)*18,h=8+rnd(i+111)*27;const m=new THREE.Mesh(new THREE.ConeGeometry(8+rnd(i+121)*9,h,5),ridgeMat);m.position.set(x,heightAt(x,z)+h*.43,z);m.rotation.y=rnd(i+131)*6.28;scene.add(m);}
+
+// Star dome with a faint, broad Milky Way band.
+const dome=new THREE.Group();scene.add(dome);
+const starN=8500,sp=new Float32Array(starN*3),sc=new Float32Array(starN*3),sizes=new Float32Array(starN);
+for(let i=0;i<starN;i++){
+ const u=rnd(i+201),v=rnd(i+401),theta=u*Math.PI*2,phi=Math.acos(2*v-1),r=900;
+ sp[i*3]=r*Math.sin(phi)*Math.cos(theta);sp[i*3+1]=r*Math.cos(phi);sp[i*3+2]=r*Math.sin(phi)*Math.sin(theta);
+ const b=.45+rnd(i+601)*.55;sc[i*3]=b*.82;sc[i*3+1]=b*.88;sc[i*3+2]=b;sizes[i]=rnd(i+801);
+}
+const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.BufferAttribute(sp,3));sg.setAttribute('color',new THREE.BufferAttribute(sc,3));
+dome.add(new THREE.Points(sg,new THREE.PointsMaterial({size:1.35,sizeAttenuation:false,vertexColors:true,transparent:true,opacity:.95})));
+const mwN=18000,mp=new Float32Array(mwN*3),mc=new Float32Array(mwN*3);
+for(let i=0;i<mwN;i++){
+ const t=(rnd(i+901)-.5)*2.35,spread=(rnd(i+1101)-.5)*.23,rad=895;
+ const xx=Math.cos(t)*Math.cos(spread),yy=Math.sin(spread)*.8+Math.sin(t)*.20,zz=Math.sin(t)*Math.cos(spread);
+ mp[i*3]=rad*xx;mp[i*3+1]=rad*yy;mp[i*3+2]=rad*zz;
+ const cloud=.22+rnd(i+1301)*.78;mc[i*3]=.45*cloud;mc[i*3+1]=.53*cloud;mc[i*3+2]=.82*cloud;
+}
+const mg=new THREE.BufferGeometry();mg.setAttribute('position',new THREE.BufferAttribute(mp,3));mg.setAttribute('color',new THREE.BufferAttribute(mc,3));
+dome.add(new THREE.Points(mg,new THREE.PointsMaterial({size:2.4,sizeAttenuation:false,vertexColors:true,transparent:true,opacity:.44,blending:THREE.AdditiveBlending,depthWrite:false})));
+
+// Earth with procedural oceans, continents, cloud streaks and atmospheric rim.
+function earthMap(){
+ const c=document.createElement('canvas');c.width=1024;c.height=512;const g=c.getContext('2d');
+ const grad=g.createLinearGradient(0,0,0,512);grad.addColorStop(0,'#174c91');grad.addColorStop(.5,'#246bb0');grad.addColorStop(1,'#0d315f');g.fillStyle=grad;g.fillRect(0,0,1024,512);
+ const continents=[[180,170,95,55],[260,290,58,112],[465,145,128,70],[570,310,80,125],[760,180,118,62],[880,320,55,75],[65,365,52,34]];
+ for(let k=0;k<continents.length;k++){const [x,y,rx,ry]=continents[k];g.fillStyle=k%2?'#557e55':'#6c9565';g.beginPath();g.ellipse(x,y,rx,ry,-.32,0,Math.PI*2);g.fill();}
+ for(let i=0;i<180;i++){const x=rnd(i+1501)*1024,y=rnd(i+1601)*512;g.strokeStyle=`rgba(235,244,255,${.07+rnd(i+1701)*.2})`;g.lineWidth=2+rnd(i+1801)*8;g.beginPath();g.moveTo(x,y);g.bezierCurveTo(x+25,y-14,x+40,y+14,x+80,y);g.stroke();}
+ const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;
+}
+const earthGroup=new THREE.Group();earthGroup.position.set(48,37,-240);scene.add(earthGroup);
+const earth=new THREE.Mesh(new THREE.SphereGeometry(11,64,48),new THREE.MeshStandardMaterial({map:earthMap(),roughness:1,metalness:0}));earthGroup.add(earth);
+const atmo=new THREE.Mesh(new THREE.SphereGeometry(11.35,64,48),new THREE.MeshBasicMaterial({color:0x6bbaff,transparent:true,opacity:.18,side:THREE.BackSide}));earthGroup.add(atmo);
+const cloudMat=new THREE.MeshBasicMaterial({color:0xddeaff,transparent:true,opacity:.12,wireframe:true});
+const clouds=new THREE.Mesh(new THREE.SphereGeometry(11.12,32,24),cloudMat);earthGroup.add(clouds);
+
+// Fine dust-like surface scatter near ground.
+const dustN=2600,dp=new Float32Array(dustN*3);
+for(let i=0;i<dustN;i++){const x=(rnd(i+1901)-.5)*180,z=(rnd(i+2001)-.5)*180;dp[i*3]=x;dp[i*3+1]=heightAt(x,z)+.025;dp[i*3+2]=z;}
+const dg=new THREE.BufferGeometry();dg.setAttribute('position',new THREE.BufferAttribute(dp,3));
+scene.add(new THREE.Points(dg,new THREE.PointsMaterial({color:0xb8b4a9,size:.045,transparent:true,opacity:.32})));
+
+const vrButton=VRButton.createButton(renderer);vrButton.id='vr-button';document.body.appendChild(vrButton);
+document.getElementById('enter').onclick=()=>document.getElementById('intro').style.display='none';
+const keys={};addEventListener('keydown',e=>keys[e.code]=true);addEventListener('keyup',e=>keys[e.code]=false);
+let dragging=false,lastX=0,lastY=0,mouseYaw=0,mousePitch=0;
+renderer.domElement.addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;});
+addEventListener('pointerup',()=>dragging=false);
+addEventListener('pointermove',e=>{if(dragging&&!renderer.xr.isPresenting){mouseYaw-=(e.clientX-lastX)*.0025;mousePitch=THREE.MathUtils.clamp(mousePitch-(e.clientY-lastY)*.0025,-1.15,1.15);camera.rotation.set(mousePitch,mouseYaw,0,'YXZ');lastX=e.clientX;lastY=e.clientY;}});
+function axes(){
+ const session=renderer.xr.getSession();if(!session)return {x:0,y:0};
+ for(const source of session.inputSources){if(source.gamepad){const a=source.gamepad.axes;let x=0,y=0;if(a.length>=4){x=a[2]||0;y=a[3]||0;}else if(a.length>=2){x=a[0]||0;y=a[1]||0;}if(Math.abs(x)>.12||Math.abs(y)>.12)return{x,y};}}
+ return{x:0,y:0};
+}
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+ const dt=Math.min(clock.getDelta(),.035);let x=0,y=0;
+ if(renderer.xr.isPresenting){const a=axes();x=a.x;y=a.y;}
+ else{if(keys.KeyW||keys.ArrowUp)y=-1;if(keys.KeyS||keys.ArrowDown)y=1;if(keys.KeyA||keys.ArrowLeft)x=-1;if(keys.KeyD||keys.ArrowRight)x=1;}
+ const mag=Math.hypot(x,y);if(mag>.12){
+  x/=Math.max(1,mag);y/=Math.max(1,mag);
+  const dir=new THREE.Vector3();camera.getWorldDirection(dir);dir.y=0;dir.normalize();
+  const right=new THREE.Vector3().crossVectors(dir,new THREE.Vector3(0,1,0)).negate().normalize();
+  const speed=renderer.xr.isPresenting?2.0:7.0;
+  player.position.addScaledVector(dir,-y*speed*dt);player.position.addScaledVector(right,x*speed*dt);
+  const px=player.position.x,pz=player.position.z;player.position.y=heightAt(px,pz);
+ }
+ clouds.rotation.y+=dt*.003;
+ renderer.render(scene,camera);
+});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+</script>
+</body></html>
