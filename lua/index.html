@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corrida na Lua VR</title>
+<meta name="claude:search" content="Protótipo WebXR de uma corrida infinita na superfície da Lua durante a noite lunar, com crateras, pedras, a Terra cheia no céu e a Via Láctea. A poeira levantada pelos passos cai em arco como na baixa gravidade. Funciona no navegador e entra em realidade virtual no Meta Quest, com velocidade, distância e ritmo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#000;--ink:#eef1f8;--acc:#7fb2ff}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 Outfit,system-ui,sans-serif;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+header{position:fixed;top:0;left:0;right:0;padding:14px 16px 28px;pointer-events:none;background:linear-gradient(#000c,#0000)}
+h1{margin:0;font-size:24px;line-height:1.1}
+header p{margin:4px 0 0;font-size:13px;opacity:.75}
+header a{pointer-events:auto;color:var(--acc)}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:24px 16px calc(14px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;background:linear-gradient(#0000,#000e)}
+button{font:inherit;font-weight:700;min-height:44px;min-width:44px;padding:0 16px;border-radius:22px;border:1px solid #7fb2ff66;background:#10141fcc;color:var(--ink);cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#vr{background:var(--acc);color:#04101f;border:0}
+#spd{min-width:140px;text-align:center}
+#spd b{font-size:30px;display:block;line-height:1}
+#spd small{font-size:13px;opacity:.75}
+#msg{position:fixed;left:50%;bottom:100px;transform:translateX(-50%);width:max-content;max-width:min(92vw,520px);padding:10px 14px;border-radius:12px;background:#10141ff2;border:1px solid #7fb2ff66;font-size:14px;display:none}
+</style>
+<canvas id="c"></canvas>
+<header><h1>Corrida na Lua</h1><p>Noite lunar · arraste para olhar · <a href="../">ir para a floresta neon</a></p></header>
+<div id="msg" role="status"></div>
+<div id="bar">
+  <button id="dn" aria-label="Diminuir velocidade">−</button>
+  <div id="spd"><b id="kmh">0</b><small>km/h · <span id="dist">0,00</span> km · <span id="pace">–</span>/km</small></div>
+  <button id="up" aria-label="Aumentar velocidade">+</button>
+  <button id="stop">Parar</button>
+  <button id="vr">Entrar em VR</button>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script>
+{
+const T = THREE;
+
+// ---------- Renderer / cena ----------
+const cv = document.getElementById('c');
+const R = new T.WebGLRenderer({ canvas: cv, antialias: true });
+R.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+R.setSize(innerWidth, innerHeight);
+R.xr.enabled = true;
+R.xr.setReferenceSpaceType('local-floor');
+
+const S = new T.Scene();
+S.background = new T.Color(0x000000);
+S.fog = new T.FogExp2(0x000000, 0.0045);   // horizonte some no escuro da noite lunar
+
+const cam = new T.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 2500);
+cam.position.y = 1.6;
+cam.rotation.order = 'YXZ';
+const rig = new T.Group(); rig.add(cam); S.add(rig);
+
+// ---------- Ruído (relevo infinito e sem repetição) ----------
+const hash = (x, y, s) => {
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 144665)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+};
+function vnoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash(xi, yi, s), b = hash(xi + 1, yi, s), c = hash(xi, yi + 1, s), d = hash(xi + 1, yi + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbm(x, y, s, o) { let t = 0, a = .5, f = 1; for (let i = 0; i < o; i++) { t += a * vnoise(x * f, y * f, s + i); f *= 2.03; a *= .5; } return t; }
+
+// Crateras: tigela + borda elevada, em 3 escalas
+function craters(x, z, cell, rmin, rmax, prob, s) {
+  const cx = Math.floor(x / cell), cz = Math.floor(z / cell); let h = 0;
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+    const gx = cx + i, gz = cz + j;
+    if (hash(gx, gz, s) > prob) continue;
+    const px = (gx + hash(gx, gz, s + 1)) * cell, pz = (gz + hash(gx, gz, s + 2)) * cell;
+    const r = rmin + (rmax - rmin) * Math.pow(hash(gx, gz, s + 3), 2);
+    const dx = x - px, dz = z - pz, t = Math.sqrt(dx * dx + dz * dz) / r;
+    if (t >= 2) continue;
+    const dep = r * .22, rim = dep * .3;
+    h += t < 1 ? (t * t - 1) * dep + rim * t * t * t * t : rim * (2 - t) * (2 - t);
+  }
+  return h;
+}
+function H(x, z) {
+  const big = (fbm(x * .004, z * .004, 11, 4) - .5) * 14;
+  const det = (fbm(x * .03, z * .03, 21, 4) - .5) * 2.2
+    + craters(x, z, 60, 6, 28, .45, 31) + craters(x, z, 16, 1.5, 7, .6, 41) + craters(x, z, 5, .4, 2.3, .5, 51);
+  const s = Math.min(1, Math.max(0, (Math.abs(x) - 2.5) / 11.5)), f = s * s * (3 - 2 * s);
+  return big + det * (.12 + .88 * f);    // faixa de corrida mais suave, crateras fortes ao redor
+}
+
+// ---------- Texturas ----------
+function regolith() {
+  const s = 512, c = document.createElement('canvas'); c.width = c.height = s;
+  const g = c.getContext('2d'), im = g.createImageData(s, s), d = im.data;
+  for (let i = 0; i < s * s; i++) { const v = 112 + Math.random() * 46; d[i * 4] = v; d[i * 4 + 1] = v; d[i * 4 + 2] = v * 1.02; d[i * 4 + 3] = 255; }
+  g.putImageData(im, 0, 0);
+  for (let i = 0; i < 260; i++) {
+    const x = Math.random() * s, y = Math.random() * s, r = 2 + Math.random() ** 3 * 22, dark = Math.random() < .5;
+    for (const ox of [-s, 0, s]) for (const oy of [-s, 0, s]) {
+      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      gr.addColorStop(0, dark ? 'rgba(40,40,46,.35)' : 'rgba(230,230,235,.18)'); gr.addColorStop(.7, dark ? 'rgba(40,40,46,.12)' : 'rgba(230,230,235,.06)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+    }
+  }
+  const t = new T.CanvasTexture(c); t.wrapS = t.wrapT = T.RepeatWrapping; t.anisotropy = 4; return t;
+}
+function glowTex(inner, outer) {
+  const s = 128, c = document.createElement('canvas'); c.width = c.height = s;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  gr.addColorStop(0, inner); gr.addColorStop(.3, outer); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, s, s); return new T.CanvasTexture(c);
+}
+
+// Via Láctea: faixa em um grande círculo, núcleo quente e faixas de poeira escura
+const INC = 1.05, CORE = 2.93;
+const bandLat = lon => Math.atan(Math.tan(INC) * Math.sin(lon));
+function milkyWay() {
+  const W = 2048, Hh = 1024, c = document.createElement('canvas'); c.width = W; c.height = Hh;
+  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, W, Hh);
+  const blob = (lon, lat, r, col) => {
+    const x = lon / (Math.PI * 2) * W, y = (.5 - lat / Math.PI) * Hh;
+    for (const ox of [-W, 0, W]) {
+      if (x + ox < -r || x + ox > W + r) continue;
+      const gr = g.createRadialGradient(x + ox, y, 0, x + ox, y, r);
+      gr.addColorStop(0, col); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(x + ox - r, y - r, r * 2, r * 2);
+    }
+  };
+  const gauss = () => { let u = 0; for (let i = 0; i < 4; i++) u += Math.random(); return (u - 2) / 1.15; };
+  for (let i = 0; i < 7000; i++) {
+    const lon = Math.random() * Math.PI * 2;
+    let da = Math.abs(lon - CORE); da = Math.min(da, Math.PI * 2 - da);
+    const core = Math.exp(-((da / .55) ** 2));
+    const lat = bandLat(lon) + gauss() * (.07 + .09 * core);
+    const a = (.045 + .09 * core) * (.6 + Math.random() * .8);
+    const col = Math.random() < core * .8 ? `rgba(255,222,190,${a})` : `rgba(175,192,255,${a * .8})`;
+    blob(lon, lat, 6 + Math.random() * 26 + core * 14, col);
+  }
+  for (let i = 0; i < 1400; i++) {                 // poeira escura
+    const lon = Math.random() * Math.PI * 2;
+    blob(lon, bandLat(lon) + gauss() * .035, 4 + Math.random() * 16, `rgba(0,0,0,${.18 + Math.random() * .2})`);
+  }
+  for (let i = 0; i < 26000; i++) {                // estrelinhas de fundo
+    const lon = Math.random() * Math.PI * 2;
+    const lat = Math.random() < .5 ? bandLat(lon) + gauss() * .14 : Math.asin(Math.random() * 2 - 1);
+    const x = lon / (Math.PI * 2) * W, y = (.5 - lat / Math.PI) * Hh;
+    g.fillStyle = `rgba(230,236,255,${.15 + Math.random() * .5})`; g.fillRect(x, y, 1, 1);
+  }
+  return new T.CanvasTexture(c);
+}
+
+// Terra cheia (da noite lunar a Terra aparece toda iluminada)
+function earthTex() {
+  const W = 512, Hh = 256, c = document.createElement('canvas'); c.width = W; c.height = Hh;
+  const g = c.getContext('2d'), im = g.createImageData(W, Hh), d = im.data;
+  for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+    const th = x / W * Math.PI * 2, ph = (.5 - y / Hh) * Math.PI;
+    const px = Math.cos(ph) * Math.cos(th), py = Math.sin(ph), pz = Math.cos(ph) * Math.sin(th);
+    const land = fbm(px * 2.2 + py * 1.3 + 5, pz * 2.2 - py * .7 + 5, 301, 5);
+    const dry = fbm(px * 3 + 9, pz * 3 + py, 311, 3);
+    const cl = fbm(px * 4 + py * 2 + 1, pz * 4 - py * 3 + 1, 321, 5);
+    let r = 18, gg = 52, b = 128;
+    if (land > .53) { if (dry > .52) { r = 158; gg = 132; b = 92; } else { r = 74; gg = 104; b = 58; } }
+    if (Math.abs(ph) > 1.15) { r = 235; gg = 240; b = 248; }
+    const k = Math.max(0, (cl - .5) * 3.2); const m = Math.min(.85, k);
+    r += (245 - r) * m; gg += (248 - gg) * m; b += (255 - b) * m;
+    const i = (y * W + x) * 4; d[i] = r; d[i + 1] = gg; d[i + 2] = b; d[i + 3] = 255;
+  }
+  g.putImageData(im, 0, 0); return new T.CanvasTexture(c);
+}
+
+// ---------- Céu ----------
+const sky = new T.Group(); rig.add(sky);
+const galaxy = new T.Group(); galaxy.rotation.y = Math.PI / 2; sky.add(galaxy);   // núcleo da Via Láctea nascendo à frente
+const dome = new T.Mesh(new T.SphereGeometry(1000, 48, 24), new T.MeshBasicMaterial({ map: milkyWay(), side: T.BackSide, fog: false, depthWrite: false }));
+dome.rotation.set(.35, 0, .2); dome.renderOrder = -2; galaxy.add(dome);
+
+{ // estrelas nítidas (pontos)
+  const mk = (n, size, bright) => {
+    const P = [], C = [];
+    for (let i = 0; i < n; i++) {
+      const lon = Math.random() * Math.PI * 2;
+      const lat = Math.random() < .45 ? bandLat(lon) + (Math.random() - .5) * .35 : Math.asin(Math.random() * 2 - 1);
+      const v = new T.Vector3(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon)).multiplyScalar(980);
+      P.push(v.x, v.y, v.z);
+      const t = Math.random(), k = bright ? 1 : .5 + Math.random() * .5;
+      const col = t < .15 ? [1, .82, .65] : t < .4 ? [.75, .85, 1] : [1, 1, 1];
+      C.push(col[0] * k, col[1] * k, col[2] * k);
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setAttribute('color', new T.Float32BufferAttribute(C, 3));
+    const p = new T.Points(g, new T.PointsMaterial({ size, sizeAttenuation: false, vertexColors: true, fog: false, depthWrite: false, transparent: true }));
+    p.rotation.copy(dome.rotation); p.renderOrder = -1; galaxy.add(p);
+  };
+  mk(5000, 1.4, false); mk(350, 2.6, true);
+}
+
+const earthDir = new T.Vector3(-.38, .3, -.88).normalize();     // à frente, à esquerda, ~17° de altura
+const earth = new T.Mesh(new T.SphereGeometry(17, 48, 24), new T.MeshBasicMaterial({ map: earthTex(), fog: false }));
+earth.position.copy(earthDir).multiplyScalar(900); earth.rotation.z = .41; sky.add(earth);
+const atm = new T.Sprite(new T.SpriteMaterial({ map: glowTex('rgba(120,170,255,.55)', 'rgba(80,140,255,.22)'), fog: false, depthWrite: false, transparent: true, blending: T.AdditiveBlending }));
+atm.position.copy(earth.position); atm.scale.set(56, 56, 1); sky.add(atm);
+
+// Luz: só o brilho da Terra (earthshine), azulado e baixo — sombras longas nas crateras
+const sun = new T.DirectionalLight(0xb9c6ff, 1.05); sun.position.copy(earthDir).multiplyScalar(100); S.add(sun);
+S.add(new T.AmbientLight(0x18203a, .55));
+
+// ---------- Terreno em trechos (cada trecho novo é gerado de novo, nunca repete) ----------
+const SX = 120, SZ = 75, CH = 150, NC = 3;
+const XS = []; for (let i = 0; i <= SX; i++) { const u = i / SX * 2 - 1; XS.push(u * (30 + 370 * u * u)); }  // denso perto de você, largo no horizonte
+const groundMat = new T.MeshStandardMaterial({ map: regolith(), vertexColors: true, roughness: 1, metalness: 0 });
+const rockGeo = new T.IcosahedronGeometry(1, 1);
+{ const p = rockGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = .72 + .55 * vnoise(x * 2 + 5, z * 2 + y * 3, 91); p.setXYZ(i, x * k, y * k * .62, z * k); }
+  rockGeo.computeVertexNormals(); }
+const rockMat = new T.MeshStandardMaterial({ color: 0x8c8f97, roughness: 1, metalness: 0, flatShading: true });
+const NR = 240, mtx = new T.Matrix4(), qq = new T.Quaternion(), ee = new T.Euler();
+
+function makeChunk() {
+  const nv = (SX + 1) * (SZ + 1), g = new T.BufferGeometry();
+  g.setAttribute('position', new T.BufferAttribute(new Float32Array(nv * 3), 3));
+  g.setAttribute('uv', new T.BufferAttribute(new Float32Array(nv * 2), 2));
+  g.setAttribute('color', new T.BufferAttribute(new Float32Array(nv * 3), 3));
+  const idx = [];
+  for (let j = 0; j < SZ; j++) for (let i = 0; i < SX; i++) {
+    const a = j * (SX + 1) + i, b = a + 1, c = a + SX + 1, d = c + 1;
+    idx.push(a, b, c, b, d, c);
+  }
+  g.setIndex(idx);
+  const mesh = new T.Mesh(g, groundMat); mesh.frustumCulled = false; S.add(mesh);
+  const rocks = new T.InstancedMesh(rockGeo, rockMat, NR); rocks.frustumCulled = false; S.add(rocks);
+  return { k: -1, mesh, rocks };
+}
+function build(ch, k) {
+  ch.k = k;
+  const g = ch.mesh.geometry, P = g.attributes.position.array, U = g.attributes.uv.array, C = g.attributes.color.array;
+  const z0 = -k * CH;
+  let n = 0;
+  for (let j = 0; j <= SZ; j++) {
+    const z = z0 - j * CH / SZ;
+    for (let i = 0; i <= SX; i++, n++) {
+      const x = XS[i], h = H(x, z);
+      P[n * 3] = x; P[n * 3 + 1] = h; P[n * 3 + 2] = z;
+      U[n * 2] = x / 3; U[n * 2 + 1] = z / 3;
+      const a = .62 + .5 * fbm(x * .008, z * .008, 71, 3);     // mares mais escuros, terras mais claras
+      C[n * 3] = a; C[n * 3 + 1] = a; C[n * 3 + 2] = a * 1.03;
+    }
+  }
+  g.attributes.position.needsUpdate = g.attributes.uv.needsUpdate = g.attributes.color.needsUpdate = true;
+  g.computeVertexNormals();
+  for (let i = 0; i < NR; i++) {
+    const h1 = hash(k, i, 101), h2 = hash(k, i, 102), h3 = hash(k, i, 103), h4 = hash(k, i, 104);
+    const side = h1 < .5 ? -1 : 1, x = side * (2.3 + Math.pow(h2, 1.4) * 110), z = z0 - h3 * CH;
+    let s = .1 + Math.pow(h4, 5) * 2.4; if (Math.abs(x) < 5) s = Math.min(s, .3);
+    ee.set((h1 - .5) * .5, h2 * 6.28, (h3 - .5) * .5); qq.setFromEuler(ee);
+    mtx.compose(new T.Vector3(x, H(x, z) - s * .22, z), qq, new T.Vector3(s * (.8 + h3 * .5), s, s * (.8 + h1 * .5)));
+    ch.rocks.setMatrixAt(i, mtx);
+  }
+  ch.rocks.instanceMatrix.needsUpdate = true;
+}
+const chunks = []; for (let i = 0; i < NC; i++) { const c = makeChunk(); build(c, i); chunks.push(c); }
+
+// ---------- Poeira dos passos: sobe e cai em arco (sem ar, gravidade 1,62 m/s²) ----------
+const ND = 700, dP = new Float32Array(ND * 3).fill(-9999), dV = new Float32Array(ND * 3);
+const dG = new T.BufferGeometry(); dG.setAttribute('position', new T.BufferAttribute(dP, 3));
+const dust = new T.Points(dG, new T.PointsMaterial({ size: .035, color: 0xa4a8b2, transparent: true, opacity: .85, depthWrite: false }));
+dust.frustumCulled = false; S.add(dust);
+let dI = 0, dAcc = 0;
+
+// ---------- Marcos a cada 500 m ----------
+const markers = [0, 1].map(() => {
+  const g = new T.Group();
+  const post = new T.Mesh(new T.CylinderGeometry(.03, .03, 1.6, 6), new T.MeshBasicMaterial({ color: 0x7fb2ff })); post.position.y = .8; g.add(post);
+  const lc = document.createElement('canvas'); lc.width = 256; lc.height = 96;
+  const tex = new T.CanvasTexture(lc);
+  const lab = new T.Sprite(new T.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })); lab.position.y = 1.9; lab.scale.set(1.2, .45, 1); g.add(lab);
+  const glow = new T.Sprite(new T.SpriteMaterial({ map: glowTex('rgba(150,200,255,.9)', 'rgba(90,150,255,.3)'), transparent: true, depthWrite: false, blending: T.AdditiveBlending })); glow.position.y = 1.62; glow.scale.set(.5, .5, 1); g.add(glow);
+  S.add(g);
+  return { g, lc, tex, n: -1 };
+});
+function placeMarker(m, n) {
+  m.n = n; const z = -n * 500, x = -3.2;
+  m.g.position.set(x, H(x, z), z);
+  const c = m.lc.getContext('2d'); c.clearRect(0, 0, 256, 96);
+  c.fillStyle = 'rgba(8,14,30,.8)'; c.fillRect(0, 0, 256, 96);
+  c.fillStyle = '#dfe9ff'; c.font = '700 54px Outfit, sans-serif'; c.textAlign = 'center';
+  c.fillText((n * .5).toFixed(1).replace('.', ',') + ' km', 128, 66); m.tex.needsUpdate = true;
+}
+
+// ---------- Painel no VR ----------
+const hc = document.createElement('canvas'); hc.width = 512; hc.height = 256;
+const hx = hc.getContext('2d'), ht = new T.CanvasTexture(hc);
+const hud = new T.Mesh(new T.PlaneGeometry(.44, .22), new T.MeshBasicMaterial({ map: ht, transparent: true, fog: false }));
+hud.position.set(0, 1.0, -.62); hud.rotation.x = -.55; hud.visible = false; rig.add(hud);
+function drawHud(k, d, p) {
+  hx.clearRect(0, 0, 512, 256);
+  hx.fillStyle = 'rgba(6,10,22,.82)';
+  if (hx.roundRect) { hx.beginPath(); hx.roundRect(0, 0, 512, 256, 36); hx.fill(); } else hx.fillRect(0, 0, 512, 256);
+  hx.fillStyle = '#fff'; hx.font = '700 112px Outfit, sans-serif'; hx.fillText(k, 36, 130);
+  const kw = hx.measureText(String(k)).width;
+  hx.fillStyle = '#7fb2ff'; hx.font = '400 40px Outfit, sans-serif'; hx.fillText('km/h', 36 + kw + 16, 130);
+  hx.fillStyle = '#d6def5'; hx.fillText(d + ' km  ·  ' + p + ' /km', 36, 195);
+  hx.font = '400 24px Outfit, sans-serif'; hx.fillStyle = '#8a96b8'; hx.fillText('analógico: velocidade · grip: parar', 36, 238);
+  ht.needsUpdate = true;
+}
+
+// ---------- Velocidade e controles ----------
+let tgt = 8, kmh = 0, dist = 0;
+const clamp = v => Math.max(0, Math.min(25, v));
+const elK = document.getElementById('kmh'), elD = document.getElementById('dist'), elP = document.getElementById('pace'), msg = document.getElementById('msg');
+document.getElementById('up').onclick = () => { tgt = clamp(tgt + 1); };
+document.getElementById('dn').onclick = () => { tgt = clamp(tgt - 1); };
+document.getElementById('stop').onclick = () => { tgt = 0; };
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp' || e.key === 'w') tgt = clamp(tgt + 1);
+  if (e.key === 'ArrowDown' || e.key === 's') tgt = clamp(tgt - 1);
+  if (e.key === ' ') tgt = 0;
+});
+let yaw = 0, pitch = -.05, drag = null;
+cam.rotation.set(pitch, yaw, 0);
+cv.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointerup', () => { drag = null; });
+cv.addEventListener('pointercancel', () => { drag = null; });
+cv.addEventListener('pointermove', e => {
+  if (!drag) return;
+  yaw += (e.clientX - drag[0]) * .004;
+  pitch = Math.max(-1.3, Math.min(1.3, pitch + (e.clientY - drag[1]) * .004));
+  drag = [e.clientX, e.clientY];
+  if (!R.xr.isPresenting) cam.rotation.set(pitch, yaw, 0);
+});
+let msgT;
+function note(t) { msg.textContent = t; msg.style.display = 'block'; clearTimeout(msgT); msgT = setTimeout(() => { msg.style.display = 'none'; }, 7000); }
+document.getElementById('vr').onclick = async () => {
+  const hint = 'No Quest, abra esta página hospedada em HTTPS no navegador do headset.';
+  if (!navigator.xr) { note('Este navegador não tem WebXR. ' + hint); return; }
+  try {
+    if (!(await navigator.xr.isSessionSupported('immersive-vr'))) { note('VR não disponível aqui. ' + hint); return; }
+    const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    await R.xr.setSession(s);
+  } catch (e) { note('Não consegui abrir o VR nesta janela. ' + hint); }
+};
+R.xr.addEventListener('sessionstart', () => { hud.visible = true; try { R.xr.setFoveation(1); } catch (e) {} });
+R.xr.addEventListener('sessionend', () => { hud.visible = false; cam.position.set(0, 1.6, 0); cam.rotation.set(pitch, yaw, 0); });
+addEventListener('resize', () => { cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); R.setSize(innerWidth, innerHeight); });
+
+// ---------- Loop ----------
+const clock = new T.Clock();
+let hudT = 0, groundY = H(0, 0);
+rig.position.y = groundY;
+R.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05);
+
+  const ss = R.xr.getSession && R.xr.getSession();
+  if (ss) for (const src of ss.inputSources) {
+    const gp = src.gamepad; if (!gp) continue;
+    const ay = gp.axes.length > 3 ? gp.axes[3] : (gp.axes[1] || 0);
+    if (Math.abs(ay) > .15) tgt = clamp(tgt - ay * 6 * dt);
+    if (gp.buttons[1] && gp.buttons[1].pressed) tgt = 0;
+  }
+
+  // AQUI entra o sensor da esteira (ESP32) no futuro: basta escrever em "tgt"
+  kmh += (tgt - kmh) * Math.min(1, dt * 1.5);
+  const v = kmh / 3.6;
+  rig.position.z -= v * dt; dist += v * dt;
+  groundY += (H(0, rig.position.z) - groundY) * Math.min(1, dt * 4);   // acompanha o relevo suavemente
+  rig.position.y = groundY;
+
+  for (const c of chunks) if (-(c.k + 1) * CH > rig.position.z + 20) build(c, c.k + NC);
+
+  const nm = Math.floor(dist / 500) + 1;
+  for (const want of [nm, nm + 1]) {
+    if (markers.some(m => m.n === want)) continue;
+    const free = markers.find(m => m.n !== nm && m.n !== nm + 1);
+    if (free) placeMarker(free, want);
+  }
+
+  // poeira
+  dAcc += v * dt * 30;
+  while (dAcc >= 1) {
+    dAcc -= 1; const j = (dI++ % ND) * 3, x = rig.position.x + (Math.random() - .5) * .5, z = rig.position.z + (Math.random() - .7) * .6;
+    dP[j] = x; dP[j + 1] = H(x, z) + .03; dP[j + 2] = z;
+    dV[j] = (Math.random() - .5) * .8; dV[j + 1] = .4 + Math.random() * 1.4; dV[j + 2] = .3 + Math.random() * 1.2;
+  }
+  for (let j = 0; j < ND * 3; j += 3) {
+    if (dP[j + 1] < -9000) continue;
+    dV[j + 1] -= 1.62 * dt;
+    dP[j] += dV[j] * dt; dP[j + 1] += dV[j + 1] * dt; dP[j + 2] += dV[j + 2] * dt;
+    if (dV[j + 1] < 0 && dP[j + 1] < H(dP[j], dP[j + 2])) dP[j + 1] = -9999;
+  }
+  dG.attributes.position.needsUpdate = true;
+
+  earth.rotation.y += dt * .01;
+
+  hudT += dt;
+  if (hudT > .25) {
+    hudT = 0;
+    const k = Math.round(kmh * 10) / 10, d = (dist / 1000).toFixed(2).replace('.', ',');
+    let p = '–';
+    if (kmh > 1) { const sec = 3600 / kmh, mm = Math.floor(sec / 60), s2 = Math.round(sec % 60); p = mm + ':' + String(s2 === 60 ? 59 : s2).padStart(2, '0'); }
+    const ks = String(k).replace('.', ',');
+    elK.textContent = ks; elD.textContent = d; elP.textContent = p;
+    if (hud.visible) drawHud(ks, d, p);
+  }
+  R.render(S, cam);
+});
+}
+</script>
+</body>
+</html>

@@ -20,6 +20,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1
 header{position:fixed;top:0;left:0;right:0;padding:14px 16px 28px;pointer-events:none;background:linear-gradient(#020418cc,#0000)}
 h1{margin:0;font-size:24px;line-height:1.1}
 header p{margin:4px 0 0;font-size:13px;opacity:.75}
+header a{pointer-events:auto;color:var(--acc)}
 #bar{position:fixed;left:0;right:0;bottom:0;padding:24px 16px calc(14px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;background:linear-gradient(#0000,#020418ee)}
 button{font:inherit;font-weight:700;min-height:44px;min-width:44px;padding:0 16px;border-radius:22px;border:1px solid #4a6cff88;background:#0b1440cc;color:var(--ink);cursor:pointer}
 button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
@@ -30,7 +31,7 @@ button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #msg{position:fixed;left:50%;bottom:100px;transform:translateX(-50%);width:max-content;max-width:min(92vw,520px);padding:10px 14px;border-radius:12px;background:#0b1440f2;border:1px solid #4a6cff88;font-size:14px;display:none}
 </style>
 <canvas id="c"></canvas>
-<header><h1>Floresta neon</h1><p>Arraste para olhar em volta · ↑ ↓ ou botões mudam a velocidade</p></header>
+<header><h1>Floresta neon</h1><p>Arraste para olhar em volta · ↑ ↓ ou botões mudam a velocidade · <a href="lua/">ir para a corrida na Lua</a></p></header>
 <div id="msg" role="status"></div>
 <div id="bar">
   <button id="dn" aria-label="Diminuir velocidade">−</button>
